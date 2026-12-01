@@ -1,0 +1,31 @@
+name: Stage 0-N iOS ARM64 log probe
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.event.repository.private == false
+    runs-on: xcode-27
+    timeout-minutes: 10
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - name: Check out the probe project
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Build and inspect the unsigned iPhoneOS Framework
+        run: bash ./build.sh
+      - name: Upload inspected build results
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: stage0n-ios-arm64-oslog
+          path: |
+            dist/stage0n-ios-arm64.tar.gz
+            dist/stage0n-ios-arm64.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 7
