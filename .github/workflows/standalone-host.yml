@@ -1,0 +1,167 @@
+name: Stage 0-N independent iPhoneOS host
+
+on:
+  push:
+    branches: [stage0n-standalone-host]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  build:
+    if: github.event.repository.private == false
+    runs-on: xcode-27
+    timeout-minutes: 10
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - name: Read the already accepted Framework artifact
+        uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
+        with:
+          name: stage0n-ios-arm64-oslog
+          path: frozen-input
+          github-token: ${{ github.token }}
+          run-id: 46652092832
+      - name: Build and inspect the unsigned independent host
+        shell: bash
+        run: |
+          mkdir host-build
+          cd host-build
+          cat > Host.m <<'HOST_SOURCE'
+          #import <UIKit/UIKit.h>
+
+          @interface ProbeHostApp : UIResponder <UIApplicationDelegate>
+          @end
+          @implementation ProbeHostApp
+          @end
+
+          @interface ProbeHostScene : UIResponder <UIWindowSceneDelegate>
+          @property(nonatomic, strong) UIWindow *window;
+          @end
+
+          @implementation ProbeHostScene
+          - (void)scene:(UIScene *)scene
+              willConnectToSession:(UISceneSession *)session
+              options:(UISceneConnectionOptions *)options
+          {
+              (void)session;
+              (void)options;
+              if (![scene isKindOfClass:[UIWindowScene class]]) {
+                  return;
+              }
+
+              UIViewController *controller = [[UIViewController alloc] init];
+              controller.view.backgroundColor = UIColor.systemBackgroundColor;
+              UILabel *label = [[UILabel alloc] init];
+              label.text = @"0N Host Ready";
+              label.textColor = UIColor.labelColor;
+              label.translatesAutoresizingMaskIntoConstraints = NO;
+              [controller.view addSubview:label];
+              [NSLayoutConstraint activateConstraints:@[
+                  [label.centerXAnchor constraintEqualToAnchor:controller.view.centerXAnchor],
+                  [label.centerYAnchor constraintEqualToAnchor:controller.view.centerYAnchor],
+              ]];
+
+              self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
+              self.window.rootViewController = controller;
+              [self.window makeKeyAndVisible];
+          }
+          @end
+
+          int main(int argc, char **argv)
+          {
+              @autoreleasepool {
+                  return UIApplicationMain(argc, argv, nil, NSStringFromClass([ProbeHostApp class]));
+              }
+          }
+          HOST_SOURCE
+          cat > HostInfo.plist <<'HOST_PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+              <key>CFBundleIdentifier</key><string>com.stage0n.ctorhost</string>
+              <key>CFBundleName</key><string>ProbeHost</string>
+              <key>CFBundleDisplayName</key><string>0N Probe Host</string>
+              <key>CFBundleExecutable</key><string>ProbeHost</string>
+              <key>CFBundlePackageType</key><string>APPL</string>
+              <key>CFBundleVersion</key><string>1</string>
+              <key>CFBundleShortVersionString</key><string>1.0</string>
+              <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
+              <key>MinimumOSVersion</key><string>15.6</string>
+              <key>LSRequiresIPhoneOS</key><true/>
+              <key>UIDeviceFamily</key><array><integer>1</integer></array>
+              <key>UILaunchScreen</key><dict/>
+              <key>UIApplicationSceneManifest</key>
+              <dict>
+                  <key>UIApplicationSupportsMultipleScenes</key><false/>
+                  <key>UISceneConfigurations</key>
+                  <dict>
+                      <key>UIWindowSceneSessionRoleApplication</key>
+                      <array>
+                          <dict>
+                              <key>UISceneConfigurationName</key><string>Default Configuration</string>
+                              <key>UISceneDelegateClassName</key><string>ProbeHostScene</string>
+                          </dict>
+                      </array>
+                  </dict>
+              </dict>
+          </dict>
+          </plist>
+          HOST_PLIST
+          cat > build_host.sh <<'HOST_BUILD'
+          set -euo pipefail
+          export COPYFILE_DISABLE=1
+
+          archive="$1"
+          test "$(xcrun --sdk iphoneos --show-sdk-version)" = 27.2
+          test "$(xcodebuild -version)" = $'Xcode 27.2\nBuild version 27B52'
+          printf '%s  %s\n' \
+            '2c7e4d3dbd7dd90aaa0fbf6044f3e2d540665d36e397c9f2277ef32384f8a1f9' "$archive" | shasum -a 256 -c
+          mkdir -p input dist
+          tar -xzf "$archive" -C input Stage0NCtor.framework
+          probe=Stage0NCtor.framework/Stage0NCtor
+          printf '%s  %s\n' \
+            '240656a01cf5733c4d569daaa9fc4678f6b216ea836b284659f13165a9a32c67' "input/$probe" | shasum -a 256 -c
+
+          app=Payload/ProbeHost.app
+          mkdir -p "$app/Frameworks"
+          cp -R -p input/Stage0NCtor.framework "$app/Frameworks/"
+          cp HostInfo.plist "$app/Info.plist"
+          plutil -lint "$app/Info.plist" "$app/Frameworks/Stage0NCtor.framework/Info.plist"
+          cmp "input/$probe" "$app/Frameworks/$probe"
+
+          sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
+          xcrun --sdk iphoneos clang -target arm64-apple-ios15.6 -isysroot "$sdk" \
+            -fobjc-arc -Os -Wall -Wextra -Werror -F input \
+            -Wl,-needed_framework,Stage0NCtor -Wl,-rpath,@executable_path/Frameworks \
+            -Wl,-no_adhoc_codesign -framework UIKit -framework Foundation \
+            Host.m -o "$app/ProbeHost"
+          xcrun otool -l "$app/ProbeHost" > load-commands.txt
+          grep -F 'name @rpath/Stage0NCtor.framework/Stage0NCtor' load-commands.txt
+          grep -F 'path @executable_path/Frameworks' load-commands.txt
+          if grep -F 'cmd LC_CODE_SIGNATURE' load-commands.txt; then
+            echo 'Unexpected host code signature' >&2
+            exit 1
+          fi
+          {
+            xcodebuild -version
+            printf 'iPhoneOS SDK %s\n' "$(xcrun --sdk iphoneos --show-sdk-version)"
+            shasum -a 256 "$app/ProbeHost" "$app/Frameworks/$probe"
+            cat load-commands.txt
+          } > dist/HOST_BUILD.log
+          zip -q -r dist/Stage0NHost-unsigned.ipa Payload
+          (cd dist && shasum -a 256 Stage0NHost-unsigned.ipa HOST_BUILD.log > SHA256SUMS)
+          HOST_BUILD
+          bash build_host.sh ../frozen-input/stage0n-ios-arm64.tar.gz
+      - name: Publish the unsigned test host
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: stage0n-standalone-host-unsigned
+          path: |
+            host-build/dist/Stage0NHost-unsigned.ipa
+            host-build/dist/HOST_BUILD.log
+            host-build/dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
