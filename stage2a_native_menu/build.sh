@@ -20,7 +20,7 @@ for output in build/first build/repeat; do
     xcrun --sdk iphoneos clang -target arm64-apple-ios15.6 -isysroot "$sdk_path" \
         -fobjc-arc -fblocks -fvisibility=hidden -Os -Wall -Wextra -Werror -dynamiclib \
         "-DYYG_BUILD_ID=\"$build_id\"" src/NativeMenu.m \
-        -framework UIKit -framework Foundation -lobjc \
+        -framework UIKit -framework Foundation -framework CoreGraphics -lobjc \
         "-Wl,-install_name,@rpath/$filename" -Wl,-no_adhoc_codesign \
         -o "$output/$filename"
 done
