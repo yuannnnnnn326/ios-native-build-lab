@@ -79,10 +79,9 @@ def inspect(binary, build_id, symbols, imports):
     for symbol in ("_OBJC_CLASS_$_UIApplication", "_OBJC_CLASS_$_UIViewController", "__os_log_impl"):
         require(re.search(rf"(?m){re.escape(symbol)}\s*$", imports), f"missing import {symbol}")
 
-    marker = f"YYG_2A_MENU build={build_id} event=%{{public}}s"
-    require(marker.encode("ascii") + b"\0" in binary, "missing build marker")
-    for event in (b"loaded", b"created", b"opened", b"closed"):
-        require(event + b"\0" in binary, f"missing log event {event!r}")
+    marker = f"YYG_2A_MENU build={build_id}"
+    for event in ("loaded", "created", "opened", "closed", "reattached", "position_saved"):
+        require(f"{marker} event={event}".encode("ascii") + b"\0" in binary, f"missing log event {event}")
     return {
         "format": "Mach-O 64-bit ARM64 MH_DYLIB",
         "platform": "iPhoneOS",
