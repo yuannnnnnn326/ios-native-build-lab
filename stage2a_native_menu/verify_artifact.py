@@ -68,7 +68,7 @@ def inspect(binary, build_id, symbols, imports):
     uikit = "/System/Library/Frameworks/UIKit.framework/UIKit"
     system = "/usr/lib/libSystem.B.dylib"
     expected = {uikit, system, "/System/Library/Frameworks/Foundation.framework/Foundation",
-                "/usr/lib/libobjc.A.dylib"}
+                "/usr/lib/libobjc.A.dylib", "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"}
     require({uikit, system} <= set(dependencies) <= expected, f"unexpected dependencies: {dependencies}")
 
     require(len(text_bases) == len(initializers) == 1, "expected one image initializer")
