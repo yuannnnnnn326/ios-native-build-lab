@@ -1,13 +1,12 @@
 #import <UIKit/UIKit.h>
 #import <os/log.h>
+#include <math.h>
 
 #ifndef YYG_BUILD_ID
 #error YYG_BUILD_ID must identify this build
 #endif
 
-static void YYGLog(const char *event) {
-    os_log_info(OS_LOG_DEFAULT, "YYG_2A_MENU build=" YYG_BUILD_ID " event=%{public}s", event);
-}
+#define YYGLog(event) os_log(OS_LOG_DEFAULT, "YYG_2A_MENU build=" YYG_BUILD_ID " event=" event)
 
 static UIColor *YYGColor(NSUInteger rgb) {
     return [UIColor colorWithRed:((rgb >> 16) & 255) / 255.0
@@ -29,6 +28,138 @@ static UIButton *YYGButton(NSString *title, UIColor *foreground, UIColor *backgr
     button.titleLabel.minimumScaleFactor = 0.65;
     return button;
 }
+
+static const CGFloat YYGEntryDiameter = 34;
+static NSString *const YYGEntryPositionKey = @"Stage2A.Menu.EntryPosition.v1";
+
+static CGFloat YYGClampUnit(CGFloat value) {
+    return fmax(0, fmin(1, value));
+}
+
+@interface YYGStage2AMenuRing : UIView
+@property(nonatomic, copy) void (^activate)(void);
+@end
+
+@implementation YYGStage2AMenuRing
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    (void)event;
+    CGFloat dx = point.x - YYGEntryDiameter / 2;
+    CGFloat dy = point.y - YYGEntryDiameter / 2;
+    return dx * dx + dy * dy <= YYGEntryDiameter * YYGEntryDiameter / 4;
+}
+
+- (BOOL)accessibilityActivate {
+    if (self.activate == nil) {
+        return NO;
+    }
+    self.activate();
+    return YES;
+}
+@end
+
+@interface YYGStage2AMenuEntry : UIView
+@property(nonatomic, strong) YYGStage2AMenuRing *ring;
+@property(nonatomic) CGPoint position;
+@property(nonatomic) CGPoint dragStartPosition;
+- (instancetype)initWithActivation:(void (^)(void))activate;
+@end
+
+@implementation YYGStage2AMenuEntry
+
+- (instancetype)initWithActivation:(void (^)(void))activate {
+    self = [super initWithFrame:CGRectZero];
+    if (self == nil) {
+        return nil;
+    }
+
+    self.translatesAutoresizingMaskIntoConstraints = NO;
+    self.position = CGPointMake(0.96, 0.025);
+    NSArray *stored = [NSUserDefaults.standardUserDefaults arrayForKey:YYGEntryPositionKey];
+    if (stored.count == 2 && [stored[0] isKindOfClass:NSNumber.class] &&
+        [stored[1] isKindOfClass:NSNumber.class]) {
+        CGFloat x = [stored[0] doubleValue];
+        CGFloat y = [stored[1] doubleValue];
+        if (isfinite(x) && isfinite(y)) {
+            self.position = CGPointMake(YYGClampUnit(x), YYGClampUnit(y));
+        }
+    }
+
+    self.ring = [[YYGStage2AMenuRing alloc] initWithFrame:CGRectMake(0, 0, YYGEntryDiameter, YYGEntryDiameter)];
+    self.ring.layer.cornerRadius = YYGEntryDiameter / 2;
+    self.ring.layer.borderWidth = 1;
+    self.ring.layer.borderColor = [YYGColor(0x557361) colorWithAlphaComponent:0.30].CGColor;
+    self.ring.isAccessibilityElement = YES;
+    self.ring.accessibilityLabel = @"辅助菜单";
+    self.ring.accessibilityTraits = UIAccessibilityTraitButton;
+    self.ring.accessibilityIdentifier = @"stage2a.menu.entry";
+    self.ring.activate = activate;
+    [self addSubview:self.ring];
+
+    UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(drag:)];
+    pan.maximumNumberOfTouches = 1;
+    UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tap:)];
+    [tap requireGestureRecognizerToFail:pan];
+    [self.ring addGestureRecognizer:pan];
+    [self.ring addGestureRecognizer:tap];
+    return self;
+}
+
+- (CGPoint)travelRange {
+    return CGPointMake(fmax(0, CGRectGetWidth(self.bounds) - YYGEntryDiameter),
+                       fmax(0, CGRectGetHeight(self.bounds) - YYGEntryDiameter));
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGPoint travel = [self travelRange];
+    self.ring.center = CGPointMake(CGRectGetMidX(self.bounds) + travel.x * (self.position.x - 0.5),
+                                   CGRectGetMidY(self.bounds) + travel.y * (self.position.y - 0.5));
+    self.ring.hidden = CGRectGetWidth(self.bounds) < YYGEntryDiameter ||
+                       CGRectGetHeight(self.bounds) < YYGEntryDiameter;
+}
+
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    if (self.ring.hidden || !CGRectContainsPoint(self.bounds, point)) {
+        return NO;
+    }
+    return [self.ring pointInside:[self.ring convertPoint:point fromView:self] withEvent:event];
+}
+
+- (void)tap:(UITapGestureRecognizer *)tap {
+    if (tap.state == UIGestureRecognizerStateRecognized) {
+        [self.ring accessibilityActivate];
+    }
+}
+
+- (void)drag:(UIPanGestureRecognizer *)pan {
+    switch (pan.state) {
+        case UIGestureRecognizerStateBegan:
+            self.dragStartPosition = self.position;
+            break;
+        case UIGestureRecognizerStateChanged:
+        case UIGestureRecognizerStateEnded:
+            break;
+        case UIGestureRecognizerStateCancelled:
+            self.position = self.dragStartPosition;
+            [self setNeedsLayout];
+            return;
+        default:
+            return;
+    }
+
+    CGPoint translation = [pan translationInView:self];
+    CGPoint travel = [self travelRange];
+    self.position = CGPointMake(travel.x > 0 ? YYGClampUnit(self.dragStartPosition.x + translation.x / travel.x) : self.position.x,
+                                travel.y > 0 ? YYGClampUnit(self.dragStartPosition.y + translation.y / travel.y) : self.position.y);
+    [self setNeedsLayout];
+    if (pan.state == UIGestureRecognizerStateEnded) {
+        [NSUserDefaults.standardUserDefaults setObject:@[@(self.position.x), @(self.position.y)]
+                                                forKey:YYGEntryPositionKey];
+        YYGLog("position_saved");
+    }
+}
+
+@end
 
 @interface YYGStage2AMenuPanel : UIViewController
 @property(nonatomic) BOOL didReportOpen;
@@ -189,13 +320,14 @@ static UIWindow *YYGActiveWindow(UIApplication *app) {
 }
 
 @interface YYGStage2AMenuController : NSObject
-@property(nonatomic, strong) UIButton *entry;
+@property(nonatomic, strong) YYGStage2AMenuEntry *entry;
 @property(nonatomic, weak) YYGStage2AMenuPanel *panel;
 @property(nonatomic, weak) UIViewController *host;
 @property(nonatomic) BOOL retryScheduled;
 @property(nonatomic) NSUInteger remainingRetries;
 - (void)start;
 - (void)attachEntry;
+- (void)openMenu;
 @end
 
 @implementation YYGStage2AMenuController
@@ -241,21 +373,26 @@ static UIWindow *YYGActiveWindow(UIApplication *app) {
 
     BOOL isFirstAttachment = (self.entry == nil);
     if (isFirstAttachment) {
-        self.entry = YYGButton(@"辅助菜单", UIColor.whiteColor, YYGColor(0x344f42));
-        self.entry.accessibilityIdentifier = @"stage2a.menu.entry";
-        [self.entry addTarget:self action:@selector(openMenu) forControlEvents:UIControlEventTouchUpInside];
+        __weak YYGStage2AMenuController *owner = self;
+        self.entry = [[YYGStage2AMenuEntry alloc] initWithActivation:^{
+            [owner openMenu];
+        }];
     }
     [self.entry removeFromSuperview];
     self.host = root;
     [target addSubview:self.entry];
     UILayoutGuide *safe = target.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
-        [self.entry.topAnchor constraintEqualToAnchor:safe.topAnchor constant:10],
-        [self.entry.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-12],
-        [self.entry.widthAnchor constraintEqualToConstant:92],
-        [self.entry.heightAnchor constraintEqualToConstant:44],
+        [self.entry.topAnchor constraintEqualToAnchor:safe.topAnchor],
+        [self.entry.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor],
+        [self.entry.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor],
+        [self.entry.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor],
     ]];
-    YYGLog(isFirstAttachment ? "created" : "reattached");
+    if (isFirstAttachment) {
+        YYGLog("created");
+    } else {
+        YYGLog("reattached");
+    }
 }
 
 - (void)openMenu {
