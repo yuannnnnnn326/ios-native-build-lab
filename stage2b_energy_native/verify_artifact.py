@@ -84,7 +84,7 @@ def inspect(binary, build_id, symbols, imports):
     require(re.fullmatch(r"2B-W-[a-f0-9]{16}", build_id), "wrong build ID format")
     marker = f"YYG_2B_WRITE build={build_id}"
     for event in ("loaded", "created", "opened", "closed", "reattached", "position_saved", "energy_read",
-                  "energy_write_confirmed", "energy_write_stopped"):
+                  "energy_increase_tapped", "energy_confirmation_shown", "energy_write_confirmed", "energy_write_stopped"):
         require(f"{marker} event={event}".encode("ascii") + b"\0" in binary, f"missing log event {event}")
     for item in (b"get_power", b"set_power", b"FindObjectsByType", b"GetInstanceID",
                  b"il2cpp_property_get_get_method", b"il2cpp_property_get_set_method",

@@ -188,9 +188,13 @@ static NSString *YYGEnergyError(YYGEnergyResult result) {
 @property(nonatomic, strong) UILabel *energyReading;
 @property(nonatomic, strong) UILabel *energyStatus;
 @property(nonatomic, strong) UIButton *energyIncrease;
+@property(nonatomic, strong) UIStackView *energyConfirmation;
+@property(nonatomic) YYGEnergyChange pendingEnergyChange;
 - (void)closeMenu;
 - (void)refreshEnergy;
 - (void)confirmEnergyIncrease;
+- (void)cancelEnergyIncrease;
+- (void)submitEnergyIncrease;
 - (void)applyEnergyChange:(YYGEnergyChange)change;
 @end
 
@@ -294,6 +298,21 @@ static NSString *YYGEnergyError(YYGEnergyResult result) {
             writeRow.spacing = 10;
             writeRow.alignment = UIStackViewAlignmentCenter;
             [sections addArrangedSubview:writeRow];
+
+            UIButton *cancel = YYGButton(@"取消", YYGColor(0x344f42), YYGColor(0xe3ebe1));
+            cancel.accessibilityIdentifier = @"stage2b.energy.cancel";
+            [cancel addTarget:self action:@selector(cancelEnergyIncrease) forControlEvents:UIControlEventTouchUpInside];
+            UIButton *confirm = YYGButton(@"确认 +1", YYGColor(0x344f42), YYGColor(0xd9ead8));
+            confirm.accessibilityIdentifier = @"stage2b.energy.confirm";
+            [confirm addTarget:self action:@selector(submitEnergyIncrease) forControlEvents:UIControlEventTouchUpInside];
+            self.energyConfirmation = [[UIStackView alloc] initWithArrangedSubviews:@[cancel, confirm]];
+            self.energyConfirmation.spacing = 10;
+            self.energyConfirmation.distribution = UIStackViewDistributionFillEqually;
+            NSLayoutConstraint *confirmationHeight = [self.energyConfirmation.heightAnchor constraintGreaterThanOrEqualToConstant:44];
+            confirmationHeight.priority = UILayoutPriorityRequired - 1;
+            confirmationHeight.active = YES;
+            self.energyConfirmation.hidden = YES;
+            [sections addArrangedSubview:self.energyConfirmation];
         }
     }
 
@@ -345,8 +364,18 @@ static NSString *YYGEnergyError(YYGEnergyResult result) {
     return [host.privateFrameworksPath stringByAppendingPathComponent:@"UnityFramework.framework/UnityFramework"];
 }
 
+- (void)clearEnergyConfirmation {
+    self.pendingEnergyChange = (YYGEnergyChange){0};
+    self.energyConfirmation.hidden = YES;
+    self.energyIncrease.enabled = !YYGEnergyWriteAttempted();
+}
+
 - (void)refreshEnergy {
-    if (![self canUseEnergyControls]) return;
+    [self clearEnergyConfirmation];
+    if (![self canUseEnergyControls]) {
+        self.energyStatus.text = @"请返回测试档后刷新";
+        return;
+    }
     NSString *framework = [self energyFrameworkPath];
     if (framework == nil) {
         YYGTrial = (YYGEnergyTrial){0};
@@ -375,27 +404,42 @@ static NSString *YYGEnergyError(YYGEnergyResult result) {
 }
 
 - (void)confirmEnergyIncrease {
-    if (![self canUseEnergyControls] || self.presentedViewController != nil) return;
+    YYGLog("energy_increase_tapped");
+    if (![self canUseEnergyControls]) {
+        self.energyStatus.text = @"游戏未处于有效前台状态，未执行调整";
+        return;
+    }
     YYGEnergyChange change = YYGTrial.change;
     if (YYGEnergyWriteAttempted()) {
-        self.energyIncrease.enabled = NO;
+        [self clearEnergyConfirmation];
         self.energyStatus.text = YYGEnergyError(YYGEnergyWriteAlreadyAttempted);
         return;
     }
     if (!YYGEnergyChangeMatches(change, change.before)) {
-        self.energyStatus.text = @"先刷新，正常消耗 1 点，再刷新";
+        self.energyStatus.text = @"未取得同一实例内减少 1 点的读数。请先刷新、正常消耗 1 点，再刷新。";
         return;
     }
-    NSString *message = [NSString stringWithFormat:@"将精力从 %d 恢复到此前读到的 %d。请确认仍在同一个已备份的测试档。",
-                         (int)change.before.value, (int)change.target];
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"确认单次调整" message:message
-                                                            preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    __weak YYGStage2AMenuPanel *weakSelf = self;
-    [alert addAction:[UIAlertAction actionWithTitle:@"确认 +1" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
-        [weakSelf applyEnergyChange:change];
-    }]];
-    [self presentViewController:alert animated:YES completion:nil];
+    self.pendingEnergyChange = change;
+    self.energyIncrease.enabled = NO;
+    self.energyStatus.text = [NSString stringWithFormat:@"精力 %d → %d。请确认仍在同一个已备份的测试档。",
+                              (int)change.before.value, (int)change.target];
+    self.energyConfirmation.hidden = NO;
+    YYGLog("energy_confirmation_shown");
+}
+
+- (void)cancelEnergyIncrease {
+    [self clearEnergyConfirmation];
+    self.energyStatus.text = @"已取消，精力未调整";
+}
+
+- (void)submitEnergyIncrease {
+    YYGEnergyChange change = self.pendingEnergyChange;
+    [self clearEnergyConfirmation];
+    if (!YYGEnergyChangeMatches(change, change.before)) {
+        self.energyStatus.text = @"确认已失效，精力未调整";
+        return;
+    }
+    [self applyEnergyChange:change];
 }
 
 - (void)applyEnergyChange:(YYGEnergyChange)change {
