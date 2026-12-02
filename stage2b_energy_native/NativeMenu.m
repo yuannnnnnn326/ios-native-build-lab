@@ -7,7 +7,7 @@
 #error YYG_BUILD_ID must identify this build
 #endif
 
-#define YYGLog(event) os_log(OS_LOG_DEFAULT, "YYG_2B_ENERGY build=" YYG_BUILD_ID " event=" event)
+#define YYGLog(event) os_log(OS_LOG_DEFAULT, "YYG_2B_WRITE build=" YYG_BUILD_ID " event=" event)
 
 static UIColor *YYGColor(NSUInteger rgb) {
     return [UIColor colorWithRed:((rgb >> 16) & 255) / 255.0
@@ -162,12 +162,36 @@ static CGFloat YYGClampUnit(CGFloat value) {
 
 @end
 
+static YYGEnergyTrial YYGTrial;
+
+static NSString *YYGEnergyError(YYGEnergyResult result) {
+    switch (result) {
+        case YYGEnergyReadOK: return nil;
+        case YYGEnergyRuntimeUnavailable: return @"接口不可用";
+        case YYGEnergyContextUnavailable: return @"请进入测试存档";
+        case YYGEnergySignatureMismatch: return @"读取签名不匹配";
+        case YYGEnergyNoUniqueRoot: return @"未确认唯一活动实例";
+        case YYGEnergyInvocationFailed: return @"精力读取失败";
+        case YYGEnergyWriteAlreadyAttempted: return @"本次启动已尝试调整";
+        case YYGEnergyWriteStale: return @"实例或当前读数已变化，未执行调整";
+        case YYGEnergySetterUnavailable: return @"写入方法或签名不匹配，未执行调整";
+        case YYGEnergySetterException: return @"写入调用异常，已停止";
+        case YYGEnergyReadbackFailed: return @"写入后无法回读，已停止";
+        case YYGEnergyReadbackMismatch: return @"回读与目标值不符，已停止";
+    }
+    return @"未知错误，已停止";
+}
+
 @interface YYGStage2AMenuPanel : UIViewController
 @property(nonatomic) BOOL didReportOpen;
 @property(nonatomic) BOOL closing;
 @property(nonatomic, strong) UILabel *energyReading;
+@property(nonatomic, strong) UILabel *energyStatus;
+@property(nonatomic, strong) UIButton *energyIncrease;
 - (void)closeMenu;
 - (void)refreshEnergy;
+- (void)confirmEnergyIncrease;
+- (void)applyEnergyChange:(YYGEnergyChange)change;
 @end
 
 @implementation YYGStage2AMenuPanel
@@ -234,7 +258,7 @@ static CGFloat YYGClampUnit(CGFloat value) {
         [sections addArrangedSubview:label];
         if ([name isEqualToString:@"资源"]) {
             self.energyReading = [[UILabel alloc] init];
-            self.energyReading.text = @"精力：—（只读）";
+            self.energyReading.text = @"精力：—";
             self.energyReading.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
             self.energyReading.adjustsFontForContentSizeCategory = YES;
             self.energyReading.textColor = YYGColor(0x344f42);
@@ -249,6 +273,27 @@ static CGFloat YYGClampUnit(CGFloat value) {
             row.spacing = 10;
             row.alignment = UIStackViewAlignmentCenter;
             [sections addArrangedSubview:row];
+
+            self.energyStatus = [[UILabel alloc] init];
+            self.energyStatus.text = YYGEnergyWriteAttempted() ? @"本次启动已尝试调整" : @"在已备份的测试档中使用";
+            self.energyStatus.textColor = YYGColor(0x515e55);
+            self.energyStatus.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+            self.energyStatus.adjustsFontForContentSizeCategory = YES;
+            self.energyStatus.numberOfLines = 0;
+            self.energyStatus.accessibilityIdentifier = @"stage2b.energy.status";
+            self.energyIncrease = YYGButton(@"精力 +1", YYGColor(0x344f42), YYGColor(0xe3ebe1));
+            self.energyIncrease.accessibilityIdentifier = @"stage2b.energy.increase";
+            self.energyIncrease.enabled = !YYGEnergyWriteAttempted();
+            [self.energyIncrease addTarget:self action:@selector(confirmEnergyIncrease)
+                          forControlEvents:UIControlEventTouchUpInside];
+            [self.energyIncrease.heightAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
+            [self.energyIncrease.widthAnchor constraintGreaterThanOrEqualToConstant:92].active = YES;
+            [self.energyIncrease setContentCompressionResistancePriority:UILayoutPriorityRequired
+                                                                 forAxis:UILayoutConstraintAxisHorizontal];
+            UIStackView *writeRow = [[UIStackView alloc] initWithArrangedSubviews:@[self.energyStatus, self.energyIncrease]];
+            writeRow.spacing = 10;
+            writeRow.alignment = UIStackViewAlignmentCenter;
+            [sections addArrangedSubview:writeRow];
         }
     }
 
@@ -284,43 +329,99 @@ static CGFloat YYGClampUnit(CGFloat value) {
     ]];
 }
 
-- (void)refreshEnergy {
-    if (!NSThread.isMainThread || UIApplication.sharedApplication.applicationState != UIApplicationStateActive ||
-        self.closing || self.viewIfLoaded.window == nil) {
-        return;
-    }
+- (BOOL)canUseEnergyControls {
+    return NSThread.isMainThread && UIApplication.sharedApplication.applicationState == UIApplicationStateActive &&
+           !self.closing && self.viewIfLoaded.window != nil;
+}
+
+- (NSString *)energyFrameworkPath {
     NSBundle *host = NSBundle.mainBundle;
     NSString *version = [host objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
     NSString *build = [[host objectForInfoDictionaryKey:@"CFBundleVersion"] description];
     if (![host.bundleIdentifier isEqualToString:@"com.hydrozoa.yyg"] ||
         ![version isEqualToString:@"1.24"] || ![build isEqualToString:@"1"]) {
+        return nil;
+    }
+    return [host.privateFrameworksPath stringByAppendingPathComponent:@"UnityFramework.framework/UnityFramework"];
+}
+
+- (void)refreshEnergy {
+    if (![self canUseEnergyControls]) return;
+    NSString *framework = [self energyFrameworkPath];
+    if (framework == nil) {
+        YYGTrial = (YYGEnergyTrial){0};
         self.energyReading.text = @"当前版本不可读取";
         return;
     }
-
-    NSString *framework = [host.privateFrameworksPath stringByAppendingPathComponent:@"UnityFramework.framework/UnityFramework"];
-    int32_t value = 0;
-    switch (YYGReadCurrentEnergy(framework.fileSystemRepresentation, &value)) {
-        case YYGEnergyReadOK:
-            self.energyReading.text = [NSString stringWithFormat:@"精力：%d", (int)value];
-            YYGLog("energy_read");
-            break;
-        case YYGEnergyRuntimeUnavailable:
-            self.energyReading.text = @"读取接口不可用";
-            break;
-        case YYGEnergyContextUnavailable:
-            self.energyReading.text = @"请进入存档后刷新";
-            break;
-        case YYGEnergySignatureMismatch:
-            self.energyReading.text = @"读取签名不匹配";
-            break;
-        case YYGEnergyNoUniqueRoot:
-            self.energyReading.text = @"未确认唯一活动实例";
-            break;
-        case YYGEnergyInvocationFailed:
-            self.energyReading.text = @"精力读取失败";
-            break;
+    YYGEnergyObservation observation;
+    YYGEnergyResult result = YYGReadCurrentEnergy(framework.fileSystemRepresentation, &observation);
+    if (result != YYGEnergyReadOK) {
+        YYGTrial = (YYGEnergyTrial){0};
+        self.energyReading.text = YYGEnergyError(result);
+        return;
     }
+    self.energyReading.text = [NSString stringWithFormat:@"精力：%d", (int)observation.value];
+    if (!YYGEnergyWriteAttempted()) {
+        YYGEnergyObserve(&YYGTrial, observation);
+        if (observation.instanceID == 0) {
+            self.energyStatus.text = @"未确认实例标识，无法调整";
+        } else if (YYGTrial.change.before.instanceID != 0) {
+            self.energyStatus.text = @"可确认单次 +1";
+        } else {
+            self.energyStatus.text = @"正常消耗 1 点后再刷新";
+        }
+    }
+    YYGLog("energy_read");
+}
+
+- (void)confirmEnergyIncrease {
+    if (![self canUseEnergyControls] || self.presentedViewController != nil) return;
+    YYGEnergyChange change = YYGTrial.change;
+    if (YYGEnergyWriteAttempted()) {
+        self.energyIncrease.enabled = NO;
+        self.energyStatus.text = YYGEnergyError(YYGEnergyWriteAlreadyAttempted);
+        return;
+    }
+    if (!YYGEnergyChangeMatches(change, change.before)) {
+        self.energyStatus.text = @"先刷新，正常消耗 1 点，再刷新";
+        return;
+    }
+    NSString *message = [NSString stringWithFormat:@"将精力从 %d 恢复到此前读到的 %d。请确认仍在同一个已备份的测试档。",
+                         (int)change.before.value, (int)change.target];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"确认单次调整" message:message
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak YYGStage2AMenuPanel *weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:@"确认 +1" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+        [weakSelf applyEnergyChange:change];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)applyEnergyChange:(YYGEnergyChange)change {
+    NSString *framework = [self energyFrameworkPath];
+    if (![self canUseEnergyControls] || framework == nil) {
+        YYGTrial = (YYGEnergyTrial){0};
+        self.energyStatus.text = @"游戏未处于有效前台状态，未执行调整";
+        return;
+    }
+
+    int32_t readback = 0;
+    bool hasReadback = false;
+    YYGEnergyResult result = YYGIncreaseEnergyOnce(framework.fileSystemRepresentation, change, &readback, &hasReadback);
+    YYGTrial = (YYGEnergyTrial){0};
+    self.energyIncrease.enabled = !YYGEnergyWriteAttempted();
+    self.energyReading.text = hasReadback ? [NSString stringWithFormat:@"精力：%d（回读）", (int)readback] : @"精力：—";
+    NSString *outcome = nil;
+    if (result == YYGEnergyReadOK) {
+        outcome = @"已调整 +1";
+        YYGLog("energy_write_confirmed");
+    } else {
+        outcome = YYGEnergyError(result);
+        YYGLog("energy_write_stopped");
+    }
+    self.energyStatus.text = [NSString stringWithFormat:@"调整前 %d · 目标 %d\n%@",
+                              (int)change.before.value, (int)change.target, outcome];
 }
 
 - (void)viewDidAppear:(BOOL)animated {

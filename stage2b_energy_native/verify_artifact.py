@@ -63,7 +63,7 @@ def inspect(binary, build_id, symbols, imports):
         position += size
 
     require(position == end and builds == [(2, 0x0F0600, 0x1B0200)], "wrong platform or versions")
-    require(identities == ["@rpath/libstage2b_energy_readonly.dylib"], "unexpected install name")
+    require(identities == ["@rpath/libstage2b_energy_single_write.dylib"], "unexpected install name")
     require(len(uuids) == 1, "missing or duplicate image UUID")
     uikit = "/System/Library/Frameworks/UIKit.framework/UIKit"
     system = "/usr/lib/libSystem.B.dylib"
@@ -81,13 +81,17 @@ def inspect(binary, build_id, symbols, imports):
                    "_dlopen", "_dlsym", "_dlclose", "_pthread_main_np"):
         require(re.search(rf"(?m){re.escape(symbol)}\s*$", imports), f"missing import {symbol}")
 
-    marker = f"YYG_2B_ENERGY build={build_id}"
-    for event in ("loaded", "created", "opened", "closed", "reattached", "position_saved", "energy_read"):
+    require(re.fullmatch(r"2B-W-[a-f0-9]{16}", build_id), "wrong build ID format")
+    marker = f"YYG_2B_WRITE build={build_id}"
+    for event in ("loaded", "created", "opened", "closed", "reattached", "position_saved", "energy_read",
+                  "energy_write_confirmed", "energy_write_stopped"):
         require(f"{marker} event={event}".encode("ascii") + b"\0" in binary, f"missing log event {event}")
-    for item in (b"get_power", b"FindObjectsByType", b"il2cpp_property_get_get_method", b"il2cpp_thread_current"):
-        require(item + b"\0" in binary, f"missing read-only lookup {item!r}")
-    for item in (b"set_power", b"il2cpp_field_set_value", b"il2cpp_property_get_set_method", b"il2cpp_thread_attach"):
-        require(item not in binary, f"unexpected write or thread attachment name {item!r}")
+    for item in (b"get_power", b"set_power", b"FindObjectsByType", b"GetInstanceID",
+                 b"il2cpp_property_get_get_method", b"il2cpp_property_get_set_method",
+                 b"il2cpp_method_get_declaring_type", b"il2cpp_runtime_invoke", b"il2cpp_thread_current"):
+        require(item + b"\0" in binary, f"missing runtime lookup {item!r}")
+    for item in (b"il2cpp_field_set_value", b"il2cpp_field_static_set_value", b"il2cpp_thread_attach"):
+        require(item not in binary, f"unexpected field write or thread attachment name {item!r}")
     return {
         "format": "Mach-O 64-bit ARM64 MH_DYLIB",
         "platform": "iPhoneOS",
@@ -99,7 +103,7 @@ def inspect(binary, build_id, symbols, imports):
         "constructor_symbol": "_YYGStartNativeMenu",
         "initializer_section": f"{owner.decode('ascii')},{section_name.decode('ascii')}",
         "build_marker": marker,
-        "energy_getter_only": True,
+        "energy_accessors_present": ["get_power", "set_power"],
         "unsigned": True,
         "binary_bytes": len(binary),
         "binary_sha256": hashlib.sha256(binary).hexdigest(),

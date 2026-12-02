@@ -12,14 +12,17 @@ fi
 
 shasum -a 256 -c SOURCES.sha256
 source_hash="$(shasum -a 256 SOURCES.sha256 | cut -d' ' -f1)"
-build_id="2B-${source_hash:0:16}"
-filename=libstage2b_energy_readonly.dylib
+build_id="2B-W-${source_hash:0:16}"
+filename=libstage2b_energy_single_write.dylib
 mkdir -p build/first build/repeat dist
+
+xcrun --sdk macosx clang -std=c11 -Wall -Wextra -Werror EnergyTrial.c test_energy_trial.c -o build/test_energy_trial
+build/test_energy_trial > build/trial.txt
 
 for output in build/first build/repeat; do
     xcrun --sdk iphoneos clang -target arm64-apple-ios15.6 -isysroot "$sdk_path" \
         -fobjc-arc -fblocks -fvisibility=hidden -Os -Wall -Wextra -Werror -dynamiclib \
-        "-DYYG_BUILD_ID=\"$build_id\"" NativeMenu.m EnergyReader.c \
+        "-DYYG_BUILD_ID=\"$build_id\"" NativeMenu.m EnergyReader.c EnergyTrial.c \
         -framework UIKit -framework Foundation -framework CoreGraphics -lobjc \
         "-Wl,-install_name,@rpath/$filename" -Wl,-no_adhoc_codesign \
         -o "$output/$filename"
@@ -38,6 +41,7 @@ cp "$binary" dist/
         "$xcode_version" "$sdk_version" "$build_id" "$source_hash"
     xcrun --sdk iphoneos clang --version
     shasum -a 256 "$binary" "build/repeat/$filename"
+    cat build/trial.txt
     xcrun --sdk iphoneos otool -l "$binary"
     cat build/imports.txt
 } > dist/BUILD_AND_INSPECT.txt

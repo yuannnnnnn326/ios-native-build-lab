@@ -118,7 +118,17 @@ static Il2CppObject *YYGInvoke(const YYGApi *api, const MethodInfo *method, Il2C
     return exception == NULL ? result : NULL;
 }
 
-static YYGEnergyResult YYGReadOnAttachedMainThread(const YYGApi *api, int32_t *value) {
+typedef struct {
+    Il2CppObject *root;
+    const PropertyInfo *property;
+    const MethodInfo *getter;
+    const MethodInfo *instanceID;
+    const Il2CppImage *system;
+    Il2CppClass *rootClass;
+    Il2CppClass *intClass;
+} YYGEnergyAccess;
+
+static YYGEnergyResult YYGResolveEnergyAccess(const YYGApi *api, YYGEnergyAccess *access) {
     if (api->thread_current() == NULL) return YYGEnergyContextUnavailable;
     const Il2CppDomain *domain = api->domain_get();
     if (domain == NULL) return YYGEnergyContextUnavailable;
@@ -179,20 +189,93 @@ static YYGEnergyResult YYGReadOnAttachedMainThread(const YYGApi *api, int32_t *v
     if (chars == NULL || api->string_length((Il2CppString *)name) != 6 ||
         memcmp(chars, canvas, sizeof(canvas)) != 0 || activeValue == NULL || !*activeValue) return YYGEnergyNoUniqueRoot;
 
-    Il2CppObject *current = YYGInvoke(api, getter, root, NULL);
-    if (current == NULL || api->object_get_class(current) != intClass) return YYGEnergyInvocationFailed;
-    const void *unboxed = api->object_unbox(current);
-    if (unboxed == NULL) return YYGEnergyInvocationFailed;
-    memcpy(value, unboxed, sizeof(*value));
+    const MethodInfo *instanceID = YYGFindMethod(api, unityObject, "GetInstanceID", false, intClass, false, 0, NULL);
+    *access = (YYGEnergyAccess){root, property, getter, instanceID, system, rootClass, intClass};
     return YYGEnergyReadOK;
 }
 
-YYGEnergyResult YYGReadCurrentEnergy(const char *frameworkPath, int32_t *value) {
-    if (frameworkPath == NULL || value == NULL || pthread_main_np() == 0) return YYGEnergyContextUnavailable;
-    void *handle = dlopen(frameworkPath, RTLD_NOLOAD | RTLD_FIRST | RTLD_LOCAL | RTLD_LAZY);
+static bool YYGReadInt(const YYGApi *api, const YYGEnergyAccess *access, const MethodInfo *method, int32_t *value) {
+    Il2CppObject *current = method == NULL ? NULL : YYGInvoke(api, method, access->root, NULL);
+    if (current == NULL || api->object_get_class(current) != access->intClass) return false;
+    const void *unboxed = api->object_unbox(current);
+    if (unboxed == NULL) return false;
+    memcpy(value, unboxed, sizeof(*value));
+    return true;
+}
+
+static bool YYGReadObservation(const YYGApi *api, const YYGEnergyAccess *access, YYGEnergyObservation *observed) {
+    *observed = (YYGEnergyObservation){0};
+    if (!YYGReadInt(api, access, access->getter, &observed->value)) return false;
+    YYGReadInt(api, access, access->instanceID, &observed->instanceID);
+    return true;
+}
+
+static void *YYGOpenUnity(const char *frameworkPath) {
+    return dlopen(frameworkPath, RTLD_NOLOAD | RTLD_FIRST | RTLD_LOCAL | RTLD_LAZY);
+}
+
+YYGEnergyResult YYGReadCurrentEnergy(const char *frameworkPath, YYGEnergyObservation *observed) {
+    if (frameworkPath == NULL || observed == NULL || pthread_main_np() == 0) return YYGEnergyContextUnavailable;
+    void *handle = YYGOpenUnity(frameworkPath);
     if (handle == NULL) return YYGEnergyRuntimeUnavailable;
     YYGApi api = {0};
-    YYGEnergyResult result = YYGResolve(handle, &api) ? YYGReadOnAttachedMainThread(&api, value) : YYGEnergyRuntimeUnavailable;
+    YYGEnergyAccess access = {0};
+    YYGEnergyResult result = YYGResolve(handle, &api) ? YYGResolveEnergyAccess(&api, &access) : YYGEnergyRuntimeUnavailable;
+    if (result == YYGEnergyReadOK && !YYGReadObservation(&api, &access, observed)) result = YYGEnergyInvocationFailed;
+    dlclose(handle);
+    return result;
+}
+
+// Only UIKit actions on the main thread can query or consume this process-local guard.
+static bool YYGDidAttemptWrite;
+
+bool YYGEnergyWriteAttempted(void) {
+    return pthread_main_np() != 0 && YYGDidAttemptWrite;
+}
+
+static YYGEnergyResult YYGWriteOnAttachedMainThread(void *handle, const YYGApi *api, const YYGEnergyAccess *access,
+                                                    YYGEnergyChange change, int32_t *readback, bool *hasReadback) {
+    const MethodInfo *(*getSetter)(const PropertyInfo *) =
+        (const MethodInfo *(*)(const PropertyInfo *))dlsym(handle, "il2cpp_property_get_set_method");
+    Il2CppClass *(*getDeclaringType)(const MethodInfo *) =
+        (Il2CppClass *(*)(const MethodInfo *))dlsym(handle, "il2cpp_method_get_declaring_type");
+    const MethodInfo *setter = getSetter == NULL ? NULL : getSetter(access->property);
+    Il2CppClass *voidClass = api->class_from_name(access->system, "System", "Void");
+    Il2CppClass *parameters[] = {access->intClass};
+    if (getDeclaringType == NULL || voidClass == NULL ||
+        !YYGSignature(api, setter, "set_power", false, voidClass, false, 1, parameters) ||
+        getDeclaringType(setter) != access->rootClass) return YYGEnergySetterUnavailable;
+
+    YYGEnergyObservation observed;
+    if (!YYGReadObservation(api, access, &observed) || !YYGEnergyChangeMatches(change, observed)) {
+        return YYGEnergyWriteStale;
+    }
+
+    int32_t target = change.target;
+    void *args[] = {&target};
+    Il2CppException *exception = NULL;
+    YYGDidAttemptWrite = true;
+    api->runtime_invoke(setter, access->root, args, &exception);
+    *hasReadback = YYGReadInt(api, access, access->getter, readback);
+    if (exception != NULL) return YYGEnergySetterException;
+    if (!*hasReadback) return YYGEnergyReadbackFailed;
+    return *readback == change.target ? YYGEnergyReadOK : YYGEnergyReadbackMismatch;
+}
+
+YYGEnergyResult YYGIncreaseEnergyOnce(const char *frameworkPath, YYGEnergyChange change,
+                                     int32_t *readback, bool *hasReadback) {
+    if (frameworkPath == NULL || readback == NULL || hasReadback == NULL || pthread_main_np() == 0) {
+        return YYGEnergyContextUnavailable;
+    }
+    *hasReadback = false;
+    if (YYGDidAttemptWrite) return YYGEnergyWriteAlreadyAttempted;
+    if (!YYGEnergyChangeMatches(change, change.before)) return YYGEnergyWriteStale;
+    void *handle = YYGOpenUnity(frameworkPath);
+    if (handle == NULL) return YYGEnergyRuntimeUnavailable;
+    YYGApi api = {0};
+    YYGEnergyAccess access = {0};
+    YYGEnergyResult result = YYGResolve(handle, &api) ? YYGResolveEnergyAccess(&api, &access) : YYGEnergyRuntimeUnavailable;
+    if (result == YYGEnergyReadOK) result = YYGWriteOnAttachedMainThread(handle, &api, &access, change, readback, hasReadback);
     dlclose(handle);
     return result;
 }

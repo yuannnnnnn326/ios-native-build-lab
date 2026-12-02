@@ -1,0 +1,38 @@
+name: Stage 2-B iPhoneOS single-write energy test
+
+on:
+  push:
+    branches:
+      - stage2b/energy-single-write
+    paths:
+      - 'stage2b_energy_native/**'
+      - '.github/workflows/stage2b-energy-single-write.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.event.repository.private == false
+    runs-on: xcode-27
+    timeout-minutes: 10
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - name: Check out the isolated single-write project
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Build twice and verify the unsigned device library
+        working-directory: stage2b_energy_native
+        run: bash ./build.sh
+      - name: Upload the verified library and inspection
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: stage2b-energy-single-write-arm64
+          path: |
+            stage2b_energy_native/dist/*
+            stage2b_energy_native/build/imports.txt
+            stage2b_energy_native/build/symbols.txt
+          if-no-files-found: error
+          retention-days: 7
