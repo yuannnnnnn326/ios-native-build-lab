@@ -1,0 +1,26 @@
+name: Owned Symbol Probe
+
+on:
+  push:
+    branches:
+      - stage2b/owned-symbol-probe
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compile and test
+        run: |
+          set -euo pipefail
+          cd owned-symbol-probe
+          uname -m
+          clang --version
+          clang -Wall -Wextra -Werror -dynamiclib Provider.c -o libProbe.dylib
+          clang -Wall -Wextra -Werror Host.c -o ProbeHost
+          ./ProbeHost ./libProbe.dylib
