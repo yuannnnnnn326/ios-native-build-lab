@@ -42,3 +42,62 @@ jobs:
           grep '_YYGEnergySwitchGet$' symbols.txt
           grep '_YYGEnergySwitchSet$' symbols.txt
           echo "EXPORT CHECK PASSED"
+
+      - name: Cross module runtime test
+        working-directory: energy-switch-probe
+        run: |
+          mkdir -p cross-mac cross-ios
+
+          clang -std=c11 -Wall -Wextra -Werror \
+            -dynamiclib EnergySwitch.c \
+            -Wl,-install_name,@loader_path/libEnergySwitch.dylib \
+            -o cross-mac/libEnergySwitch.dylib
+
+          clang -std=c11 -Wall -Wextra -Werror \
+            -dynamiclib SwitchConsumer.c \
+            -Lcross-mac -lEnergySwitch \
+            -Wl,-install_name,@loader_path/libSwitchConsumer.dylib \
+            -o cross-mac/libSwitchConsumer.dylib
+
+          clang -std=c11 -Wall -Wextra -Werror \
+            test_cross_module.c \
+            -Lcross-mac -lEnergySwitch -lSwitchConsumer \
+            -o cross-mac/test_cross_module
+
+          ./cross-mac/test_cross_module
+
+      - name: Cross module iOS build
+        working-directory: energy-switch-probe
+        run: |
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+
+          xcrun --sdk iphoneos clang \
+            -target arm64-apple-ios15.6 -isysroot "$SDK" \
+            -std=c11 -Wall -Wextra -Werror \
+            -fvisibility=hidden -dynamiclib EnergySwitch.c \
+            -Wl,-install_name,@loader_path/libEnergySwitch.dylib \
+            -o cross-ios/libEnergySwitch.dylib
+
+          xcrun --sdk iphoneos clang \
+            -target arm64-apple-ios15.6 -isysroot "$SDK" \
+            -std=c11 -Wall -Wextra -Werror \
+            -fvisibility=hidden -dynamiclib SwitchConsumer.c \
+            -Lcross-ios -lEnergySwitch \
+            -Wl,-install_name,@loader_path/libSwitchConsumer.dylib \
+            -o cross-ios/libSwitchConsumer.dylib
+
+          otool -L cross-ios/libSwitchConsumer.dylib | tee cross-ios/dependencies.txt
+          grep -F '@loader_path/libEnergySwitch.dylib' cross-ios/dependencies.txt
+
+          nm -gU cross-ios/libSwitchConsumer.dylib | tee cross-ios/exports.txt
+          grep '_YYGConsumerRead$' cross-ios/exports.txt
+
+          echo "IOS LINK CHECK PASSED"
+
+      - name: Upload test libraries
+        uses: actions/upload-artifact@v4
+        with:
+          name: energy-switch-cross-module
+          path: energy-switch-probe/cross-ios/
+          if-no-files-found: error
+          retention-days: 7
