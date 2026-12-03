@@ -101,3 +101,15 @@ jobs:
           path: energy-switch-probe/cross-ios/
           if-no-files-found: error
           retention-days: 7
+
+      - name: Build independent iPhone test host
+        working-directory: energy-switch-probe
+        run: bash build_switch_host.sh
+
+      - name: Upload iPhone test host
+        uses: actions/upload-artifact@v4
+        with:
+          name: energy-switch-iphone-host
+          path: energy-switch-probe/host-dist/
+          if-no-files-found: error
+          retention-days: 7
