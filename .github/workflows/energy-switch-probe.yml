@@ -1,0 +1,44 @@
+name: Energy Switch Probe
+
+on:
+  push:
+    branches:
+      - stage2b/energy-switch-probe
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Test switch logic
+        working-directory: energy-switch-probe
+        run: |
+          xcrun --sdk macosx clang \
+            -std=c11 -Wall -Wextra -Werror \
+            EnergySwitch.c test_energy_switch.c \
+            -o test_energy_switch
+          ./test_energy_switch
+
+      - name: Build standalone iOS library
+        working-directory: energy-switch-probe
+        run: |
+          xcrun --sdk iphoneos clang \
+            -target arm64-apple-ios15.6 \
+            -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" \
+            -std=c11 -Wall -Wextra -Werror \
+            -fvisibility=hidden -dynamiclib \
+            EnergySwitch.c \
+            -o libEnergySwitch.dylib
+
+      - name: Verify exported interfaces
+        working-directory: energy-switch-probe
+        run: |
+          nm -gU libEnergySwitch.dylib | tee symbols.txt
+          grep '_YYGEnergySwitchGet$' symbols.txt
+          grep '_YYGEnergySwitchSet$' symbols.txt
+          echo "EXPORT CHECK PASSED"
