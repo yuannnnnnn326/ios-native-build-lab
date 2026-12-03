@@ -1,9 +1,9 @@
-name: Stage 2D money once
+name: Stage 2F2 money repeat
 
 on:
   push:
     branches:
-      - stage2d/money-once
+      - stage2f/money-repeat
 
 permissions:
   contents: read
@@ -22,7 +22,7 @@ jobs:
         run: bash game-friendly-observation/build.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: stage2d-money-once-arm64
+          name: stage2f2-money-repeat-arm64
           path: game-friendly-observation/dist/
           if-no-files-found: error
           retention-days: 7

@@ -227,11 +227,7 @@ YYGMoneyResult YYGReadCurrentMoney(const char *frameworkPath, YYGMoneyObservatio
 }
 
 // Only UIKit actions on the main thread can query or consume this process-local guard.
-static bool YYGDidAttemptWrite;
-
-bool YYGMoneyWriteAttempted(void) {
-    return pthread_main_np() != 0 && YYGDidAttemptWrite;
-}
+static bool YYGWriteBusy;
 
 static YYGMoneyResult YYGWriteOnAttachedMainThread(void *handle, const YYGApi *api, const YYGMoneyAccess *access,
                                                     YYGMoneyChange change, int32_t *readback, bool *hasReadback) {
@@ -254,7 +250,6 @@ static YYGMoneyResult YYGWriteOnAttachedMainThread(void *handle, const YYGApi *a
     int32_t target = change.target;
     void *args[] = {&target};
     Il2CppException *exception = NULL;
-    YYGDidAttemptWrite = true;
     api->runtime_invoke(setter, access->root, args, &exception);
     *hasReadback = YYGReadInt(api, access, access->getter, readback);
     if (exception != NULL) return YYGMoneySetterException;
@@ -262,20 +257,26 @@ static YYGMoneyResult YYGWriteOnAttachedMainThread(void *handle, const YYGApi *a
     return *readback == change.target ? YYGMoneyReadOK : YYGMoneyReadbackMismatch;
 }
 
-YYGMoneyResult YYGIncreaseMoneyOnce(const char *frameworkPath, YYGMoneyChange change,
+YYGMoneyResult YYGWriteMoney(const char *frameworkPath, YYGMoneyChange change,
                                      int32_t *readback, bool *hasReadback) {
     if (frameworkPath == NULL || readback == NULL || hasReadback == NULL || pthread_main_np() == 0) {
         return YYGMoneyContextUnavailable;
     }
     *hasReadback = false;
-    if (YYGDidAttemptWrite) return YYGMoneyWriteAlreadyAttempted;
+    if (YYGWriteBusy) return YYGMoneyWriteAlreadyAttempted;
     if (!YYGMoneyChangeMatches(change, change.before)) return YYGMoneyWriteStale;
+
+    YYGWriteBusy = true;
     void *handle = YYGOpenUnity(frameworkPath);
-    if (handle == NULL) return YYGMoneyRuntimeUnavailable;
+    if (handle == NULL) {
+        YYGWriteBusy = false;
+        return YYGMoneyRuntimeUnavailable;
+    }
     YYGApi api = {0};
     YYGMoneyAccess access = {0};
     YYGMoneyResult result = YYGResolve(handle, &api) ? YYGResolveMoneyAccess(&api, &access) : YYGMoneyRuntimeUnavailable;
     if (result == YYGMoneyReadOK) result = YYGWriteOnAttachedMainThread(handle, &api, &access, change, readback, hasReadback);
     dlclose(handle);
+    YYGWriteBusy = false;
     return result;
 }

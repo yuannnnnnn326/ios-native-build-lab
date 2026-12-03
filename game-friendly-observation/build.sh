@@ -2,7 +2,7 @@
 set -euo pipefail
 cd -- "$(dirname -- "$0")"
 shasum -a 256 -c SOURCES.sha256
-build_id="2D-MONEY-ONCE-$(shasum -a 256 SOURCES.sha256 | cut -c1-16)"
+build_id="2F2-MONEY-REPEAT-$(shasum -a 256 SOURCES.sha256 | cut -c1-16)"
 sdk_path="$(xcrun --sdk iphoneos --show-sdk-path)"
 switch_src=../energy-switch-probe
 framework_name=YYGFriendlyObservation

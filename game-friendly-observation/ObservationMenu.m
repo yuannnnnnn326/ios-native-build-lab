@@ -3,6 +3,101 @@
 #include <math.h>
 #include "EnergySwitch.h"
 #include "MoneyReader.h"
+#include <dlfcn.h>
+
+typedef int (*YYGHostRead)(
+    const char *, YYGMoneyObservation *
+);
+
+typedef int (*YYGHostWrite)(
+    const char *, YYGMoneyChange, int32_t *, bool *
+);
+
+typedef int (*YYGProtectedWrite)(
+    const char *, YYGMoneyChange, int32_t *, bool *,
+    YYGHostRead, YYGHostWrite
+);
+
+static int YYGReadForHost(
+    const char *path, YYGMoneyObservation *observed
+) {
+    return (int)YYGReadCurrentMoney(path, observed);
+}
+
+static int YYGWriteForHost(
+    const char *path, YYGMoneyChange change,
+    int32_t *actual, bool *confirmed
+) {
+    return (int)YYGWriteMoney(
+        path, change, actual, confirmed
+    );
+}
+
+static int YYGSubmitProtected(
+    const char *path, YYGMoneyChange change,
+    int32_t *actual, bool *confirmed
+) {
+    *confirmed = false;
+
+    NSString *hostPath =
+        [NSBundle.mainBundle.privateFrameworksPath
+            stringByAppendingPathComponent:
+                @"YYGRestoreTrace.framework/YYGRestoreTrace"];
+
+    if (hostPath.length == 0) return 190;
+
+    void *handle = dlopen(
+        hostPath.fileSystemRepresentation,
+        RTLD_NOLOAD | RTLD_LOCAL | RTLD_LAZY
+    );
+
+    if (handle == NULL) return 190;
+
+    YYGProtectedWrite submit =
+        (YYGProtectedWrite)dlsym(
+            handle, "YYGMoney100MenuWrite"
+        );
+
+    int result = 191;
+
+    if (submit != NULL) {
+        result = submit(
+            path, change, actual, confirmed,
+            YYGReadForHost, YYGWriteForHost
+        );
+    }
+
+    dlclose(handle);
+    return result;
+}
+
+static bool YYGParseAmount(
+    NSString *text, int32_t *amount
+) {
+    if (text.length == 0 || amount == NULL)
+        return false;
+
+    int32_t value = 0;
+
+    for (NSUInteger i = 0; i < text.length; ++i) {
+        unichar c = [text characterAtIndex:i];
+
+        if (c < '0' || c > '9')
+            return false;
+
+        int digit = c - '0';
+
+        if (value > (INT32_MAX - digit) / 10)
+            return false;
+
+        value = value * 10 + digit;
+    }
+
+    if (value <= 0) return false;
+
+    *amount = value;
+    return true;
+}
 
 #ifndef YYG_BUILD_ID
 #error YYG_BUILD_ID must identify this build
@@ -152,9 +247,12 @@ static CGFloat YYGClampUnit(CGFloat value) {
 @interface YYGStage2AMenuPanel : UIViewController
 @property(nonatomic) BOOL didReportOpen;
 @property(nonatomic, strong) UILabel *moneyStatus;
-@property(nonatomic, strong) UIButton *moneyIncrease;
+@property(nonatomic, strong) UITextField *moneyInput;
+@property(nonatomic) BOOL moneySubmitting;
 - (void)refreshMoney;
-- (void)increaseMoney;
+- (void)increasePreset:(UIButton *)sender;
+- (void)increaseCustom;
+- (void)increaseMoneyBy:(int32_t)amount;
 @property(nonatomic) BOOL closing;
 - (void)closeMenu;
 - (void)changeObservationSwitch:(UISwitch *)sender;
@@ -224,7 +322,8 @@ static CGFloat YYGClampUnit(CGFloat value) {
         [sections addArrangedSubview:label];
         if ([name isEqualToString:@"资源"]) {
             UILabel *observationLabel = [[UILabel alloc] init];
-            observationLabel.text = @"交好观察开关";
+            observationLabel.text = @"无限精力";
+            observationLabel.textColor = YYGColor(0x222c26);
             observationLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
             observationLabel.adjustsFontForContentSizeCategory = YES;
             observationLabel.numberOfLines = 0;
@@ -258,16 +357,69 @@ static CGFloat YYGClampUnit(CGFloat value) {
                 constraintGreaterThanOrEqualToConstant:44].active = YES;
             [sections addArrangedSubview:refreshMoney];
 
-            self.moneyIncrease =
-                YYGButton(@"灵石 +100",
-                          YYGColor(0x344f42), YYGColor(0xe3ebe1));
-            self.moneyIncrease.enabled = !YYGMoneyWriteAttempted();
-            [self.moneyIncrease addTarget:self
-                                   action:@selector(increaseMoney)
-                         forControlEvents:UIControlEventTouchUpInside];
-            [self.moneyIncrease.heightAnchor
+            UIStackView *presets =
+                [[UIStackView alloc] init];
+
+            presets.axis = UILayoutConstraintAxisHorizontal;
+            presets.distribution =
+                UIStackViewDistributionFillEqually;
+            presets.spacing = 6;
+
+            for (NSNumber *amount in @[@100, @1000, @10000]) {
+                UIButton *button = YYGButton(
+                    [NSString stringWithFormat:@"+%@", amount],
+                    YYGColor(0x344f42),
+                    YYGColor(0xe3ebe1)
+                );
+
+                button.tag = amount.integerValue;
+
+                [button addTarget:self
+                           action:@selector(increasePreset:)
+                 forControlEvents:UIControlEventTouchUpInside];
+
+                [button.heightAnchor
+                    constraintGreaterThanOrEqualToConstant:44].active = YES;
+
+                [presets addArrangedSubview:button];
+            }
+
+            [sections addArrangedSubview:presets];
+
+            self.moneyInput = [[UITextField alloc] init];
+            self.moneyInput.translatesAutoresizingMaskIntoConstraints = NO;
+            self.moneyInput.overrideUserInterfaceStyle =
+                UIUserInterfaceStyleLight;
+            self.moneyInput.borderStyle = UITextBorderStyleRoundedRect;
+            self.moneyInput.placeholder = @"输入增加数量";
+            self.moneyInput.keyboardType = UIKeyboardTypeNumberPad;
+            self.moneyInput.textColor = YYGColor(0x222c26);
+            self.moneyInput.backgroundColor = YYGColor(0xffffff);
+
+            UIButton *custom = YYGButton(
+                @"增加",
+                YYGColor(0x344f42),
+                YYGColor(0xe3ebe1)
+            );
+
+            [custom addTarget:self
+                       action:@selector(increaseCustom)
+             forControlEvents:UIControlEventTouchUpInside];
+
+            [custom.widthAnchor
+                constraintEqualToConstant:64].active = YES;
+
+            UIStackView *customRow =
+                [[UIStackView alloc] initWithArrangedSubviews:
+                    @[self.moneyInput, custom]];
+
+            customRow.axis = UILayoutConstraintAxisHorizontal;
+            customRow.spacing = 8;
+
+            [customRow.heightAnchor
                 constraintGreaterThanOrEqualToConstant:44].active = YES;
-            [sections addArrangedSubview:self.moneyIncrease];
+
+            [sections addArrangedSubview:customRow];
 
         }
     }
@@ -339,50 +491,67 @@ static CGFloat YYGClampUnit(CGFloat value) {
     }
 }
 
-- (void)increaseMoney {
-    if (![self canUseMoneyControls] ||
-        YYGMoneyWriteAttempted()) return;
+- (void)increasePreset:(UIButton *)sender {
+    [self.moneyInput resignFirstResponder];
+    [self increaseMoneyBy:(int32_t)sender.tag];
+}
 
-    NSString *path = [self moneyFrameworkPath];
-    YYGMoneyObservation observed = {0};
+- (void)increaseCustom {
+    int32_t amount = 0;
 
-    YYGMoneyResult result = YYGReadCurrentMoney(
-        path.fileSystemRepresentation, &observed
-    );
-
-    if (result != YYGMoneyReadOK ||
-        observed.instanceID == 0 ||
-        observed.value < 0 ||
-        observed.value > INT32_MAX - 100) {
-        self.moneyStatus.text = @"未满足写入条件";
+    if (!YYGParseAmount(self.moneyInput.text, &amount)) {
+        self.moneyStatus.text = @"请输入合法正整数";
         return;
     }
 
-    YYGMoneyChange change = {
-        observed, observed.value + 100
-    };
+    [self.moneyInput resignFirstResponder];
+    [self increaseMoneyBy:amount];
+}
 
-    int32_t actual = 0;
-    bool hasReadback = false;
+- (void)increaseMoneyBy:(int32_t)amount {
+    if (![self canUseMoneyControls] ||
+        self.moneySubmitting) return;
 
-    self.moneyIncrease.enabled = NO;
+    self.moneySubmitting = YES;
 
-    result = YYGIncreaseMoneyOnce(
-        path.fileSystemRepresentation,
-        change, &actual, &hasReadback
+    NSString *path = [self moneyFrameworkPath];
+    YYGMoneyObservation observed = {0};
+    int32_t target = 0;
+
+    YYGMoneyResult readResult = YYGReadCurrentMoney(
+        path.fileSystemRepresentation, &observed
     );
 
-    self.moneyIncrease.enabled = !YYGMoneyWriteAttempted();
+    if (readResult != YYGMoneyReadOK ||
+        observed.instanceID == 0 ||
+        !YYGMoneyTargetForAmount(
+            observed.value, amount, &target
+        )) {
+        self.moneyStatus.text = @"读取失败或数量超出范围";
+        self.moneySubmitting = NO;
+        return;
+    }
 
-    NSString *value = hasReadback ?
-        [NSString stringWithFormat:@"%d", (int)actual] :
-        @"--";
+    YYGMoneyChange change = {observed, target};
+    int32_t actual = 0;
+    bool confirmed = false;
 
-    self.moneyStatus.text = [NSString stringWithFormat:
-        @"%d -> %d | Actual: %@ | Result: %d",
-        (int)observed.value, (int)change.target,
-        value, (int)result
-    ];
+    int result = YYGSubmitProtected(
+        path.fileSystemRepresentation,
+        change, &actual, &confirmed
+    );
+
+    self.moneySubmitting = NO;
+
+    if (result == 0 && confirmed && actual == target) {
+        self.moneyStatus.text =
+            [NSString stringWithFormat:
+                @"灵石：%d（+%d）", actual, amount];
+    } else {
+        self.moneyStatus.text =
+            [NSString stringWithFormat:
+                @"未确认增加成功（%d），请刷新余额", result];
+    }
 
     YYGLog("money_write_attempt");
 }

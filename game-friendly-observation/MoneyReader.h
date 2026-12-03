@@ -37,8 +37,10 @@ typedef struct {
 void YYGMoneyObserve(YYGMoneyTrial *trial, YYGMoneyObservation observed);
 bool YYGMoneyChangeMatches(YYGMoneyChange change, YYGMoneyObservation observed);
 YYGMoneyResult YYGReadCurrentMoney(const char *frameworkPath, YYGMoneyObservation *observed);
-YYGMoneyResult YYGIncreaseMoneyOnce(const char *frameworkPath, YYGMoneyChange change,
+YYGMoneyResult YYGWriteMoney(const char *frameworkPath, YYGMoneyChange change,
                                      int32_t *readback, bool *hasReadback);
-bool YYGMoneyWriteAttempted(void);
+bool YYGMoneyTargetForAmount(
+    int32_t balance, int32_t amount, int32_t *target
+);
 
 #endif
