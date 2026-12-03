@@ -24,3 +24,29 @@ jobs:
           clang -Wall -Wextra -Werror -dynamiclib Provider.c -o libProbe.dylib
           clang -Wall -Wextra -Werror Host.c -o ProbeHost
           ./ProbeHost ./libProbe.dylib
+
+      - name: Build iOS consumer
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          xcrun --sdk iphoneos clang \
+            -target arm64-apple-ios15.6 \
+            -fobjc-arc -Os -Wall -Wextra -Werror \
+            -dynamiclib owned-symbol-probe/IOSConsumer.m \
+            -framework Foundation \
+            -Wl,-install_name,@rpath/SwitchConsumer.framework/SwitchConsumer \
+            -Wl,-no_adhoc_codesign \
+            -o dist/SwitchConsumer
+          otool -L dist/SwitchConsumer
+          nm -gU dist/SwitchConsumer
+          nm -u dist/SwitchConsumer
+          if nm -u dist/SwitchConsumer | grep -q '_YYGEnergySwitchGet$'; then
+            exit 1
+          fi
+          (cd dist && shasum -a 256 SwitchConsumer > SHA256SUMS)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: owned-ios-symbol-probe
+          path: dist/
+          if-no-files-found: error
