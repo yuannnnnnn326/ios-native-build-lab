@@ -2,7 +2,7 @@
 set -euo pipefail
 cd -- "$(dirname -- "$0")"
 shasum -a 256 -c SOURCES.sha256
-build_id="2B-OBS-$(shasum -a 256 SOURCES.sha256 | cut -c1-16)"
+build_id="2D-MONEY-ONCE-$(shasum -a 256 SOURCES.sha256 | cut -c1-16)"
 sdk_path="$(xcrun --sdk iphoneos --show-sdk-path)"
 switch_src=../energy-switch-probe
 framework_name=YYGFriendlyObservation
@@ -18,7 +18,7 @@ for out in build/first build/repeat; do
         -fobjc-arc -fblocks -fvisibility=hidden -Os -Wall -Wextra -Werror -dynamiclib \
         -I "$switch_src" -F build/link "-DYYG_BUILD_ID=\"$build_id\"" \
         "-DYYG_FRIENDLY_BUILD_ID=\"$build_id\"" \
-        ObservationMenu.m ObservationEntry.c FriendlySwitchLog.c FriendlySwitchObserver-first.o \
+        ObservationMenu.m MoneyReader.c MoneyTrial.c ObservationEntry.c FriendlySwitchLog.c FriendlySwitchObserver-first.o \
         -framework EnergySwitch -framework UIKit -framework Foundation -framework CoreGraphics -lobjc \
         "-Wl,-install_name,@rpath/$framework_name.framework/$framework_name" \
         -Wl,-exported_symbol,_YYGFriendlyObserveOnce -Wl,-no_adhoc_codesign \

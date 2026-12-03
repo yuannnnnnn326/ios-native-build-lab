@@ -1,9 +1,9 @@
-name: Game friendly observation adapter
+name: Stage 2D money once
 
 on:
   push:
     branches:
-      - stage2b/game-friendly-observation
+      - stage2d/money-once
 
 permissions:
   contents: read
@@ -13,11 +13,16 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Test money change rules
+        run: |
+          cd game-friendly-observation
+          clang -std=c11 -Wall -Wextra -Werror MoneyTrial.c MoneyTrialTest.c -o /tmp/money-test
+          /tmp/money-test
       - name: Build and verify SDK adapter
         run: bash game-friendly-observation/build.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: game-friendly-observation-arm64
+          name: stage2d-money-once-arm64
           path: game-friendly-observation/dist/
           if-no-files-found: error
           retention-days: 7

@@ -2,6 +2,7 @@
 #import <os/log.h>
 #include <math.h>
 #include "EnergySwitch.h"
+#include "MoneyReader.h"
 
 #ifndef YYG_BUILD_ID
 #error YYG_BUILD_ID must identify this build
@@ -150,6 +151,10 @@ static CGFloat YYGClampUnit(CGFloat value) {
 
 @interface YYGStage2AMenuPanel : UIViewController
 @property(nonatomic) BOOL didReportOpen;
+@property(nonatomic, strong) UILabel *moneyStatus;
+@property(nonatomic, strong) UIButton *moneyIncrease;
+- (void)refreshMoney;
+- (void)increaseMoney;
 @property(nonatomic) BOOL closing;
 - (void)closeMenu;
 - (void)changeObservationSwitch:(UISwitch *)sender;
@@ -234,6 +239,36 @@ static CGFloat YYGClampUnit(CGFloat value) {
             row.spacing = 8;
             row.alignment = UIStackViewAlignmentCenter;
             [sections addArrangedSubview:row];
+
+            self.moneyStatus = [[UILabel alloc] init];
+            self.moneyStatus.text = @"灵石：—";
+            self.moneyStatus.numberOfLines = 0;
+            self.moneyStatus.textColor = YYGColor(0x344f42);
+            self.moneyStatus.font =
+                [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+            [sections addArrangedSubview:self.moneyStatus];
+
+            UIButton *refreshMoney =
+                YYGButton(@"刷新灵石",
+                          YYGColor(0x344f42), YYGColor(0xe3ebe1));
+            [refreshMoney addTarget:self
+                            action:@selector(refreshMoney)
+                  forControlEvents:UIControlEventTouchUpInside];
+            [refreshMoney.heightAnchor
+                constraintGreaterThanOrEqualToConstant:44].active = YES;
+            [sections addArrangedSubview:refreshMoney];
+
+            self.moneyIncrease =
+                YYGButton(@"灵石 +100",
+                          YYGColor(0x344f42), YYGColor(0xe3ebe1));
+            self.moneyIncrease.enabled = !YYGMoneyWriteAttempted();
+            [self.moneyIncrease addTarget:self
+                                   action:@selector(increaseMoney)
+                         forControlEvents:UIControlEventTouchUpInside];
+            [self.moneyIncrease.heightAnchor
+                constraintGreaterThanOrEqualToConstant:44].active = YES;
+            [sections addArrangedSubview:self.moneyIncrease];
+
         }
     }
 
@@ -267,6 +302,89 @@ static CGFloat YYGClampUnit(CGFloat value) {
         [sections.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor],
         [sections.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor],
     ]];
+}
+
+
+
+- (NSString *)moneyFrameworkPath {
+    return [NSBundle.mainBundle.privateFrameworksPath
+        stringByAppendingPathComponent:
+            @"UnityFramework.framework/UnityFramework"];
+}
+
+- (BOOL)canUseMoneyControls {
+    return UIApplication.sharedApplication.applicationState ==
+               UIApplicationStateActive &&
+           self.viewIfLoaded.window != nil &&
+           !self.closing;
+}
+
+- (void)refreshMoney {
+    if (![self canUseMoneyControls]) return;
+
+    YYGMoneyObservation observed = {0};
+    NSString *path = [self moneyFrameworkPath];
+    YYGMoneyResult result = YYGReadCurrentMoney(
+        path.fileSystemRepresentation, &observed
+    );
+
+    if (result == YYGMoneyReadOK) {
+        self.moneyStatus.text =
+            [NSString stringWithFormat:@"灵石：%d",
+                                       (int)observed.value];
+    } else {
+        self.moneyStatus.text =
+            [NSString stringWithFormat:@"读取失败 (%d)",
+                                       (int)result];
+    }
+}
+
+- (void)increaseMoney {
+    if (![self canUseMoneyControls] ||
+        YYGMoneyWriteAttempted()) return;
+
+    NSString *path = [self moneyFrameworkPath];
+    YYGMoneyObservation observed = {0};
+
+    YYGMoneyResult result = YYGReadCurrentMoney(
+        path.fileSystemRepresentation, &observed
+    );
+
+    if (result != YYGMoneyReadOK ||
+        observed.instanceID == 0 ||
+        observed.value < 0 ||
+        observed.value > INT32_MAX - 100) {
+        self.moneyStatus.text = @"未满足写入条件";
+        return;
+    }
+
+    YYGMoneyChange change = {
+        observed, observed.value + 100
+    };
+
+    int32_t actual = 0;
+    bool hasReadback = false;
+
+    self.moneyIncrease.enabled = NO;
+
+    result = YYGIncreaseMoneyOnce(
+        path.fileSystemRepresentation,
+        change, &actual, &hasReadback
+    );
+
+    self.moneyIncrease.enabled = !YYGMoneyWriteAttempted();
+
+    NSString *value = hasReadback ?
+        [NSString stringWithFormat:@"%d", (int)actual] :
+        @"--";
+
+    self.moneyStatus.text = [NSString stringWithFormat:
+        @"%d -> %d | Actual: %@ | Result: %d",
+        (int)observed.value, (int)change.target,
+        value, (int)result
+    ];
+
+    YYGLog("money_write_attempt");
 }
 
 - (void)changeObservationSwitch:(UISwitch *)sender {
