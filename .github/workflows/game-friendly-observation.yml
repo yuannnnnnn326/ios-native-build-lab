@@ -1,0 +1,23 @@
+name: Game friendly observation adapter
+
+on:
+  push:
+    branches:
+      - stage2b/game-friendly-observation
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and verify SDK adapter
+        run: bash game-friendly-observation/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: game-friendly-observation-arm64
+          path: game-friendly-observation/dist/
+          if-no-files-found: error
+          retention-days: 7
